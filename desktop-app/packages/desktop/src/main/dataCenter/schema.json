@@ -1,0 +1,6 @@
+{
+  "screenshotFolderPath": {
+    "description": "The place to store screen capture images.",
+    "type": "string"
+  }
+}
