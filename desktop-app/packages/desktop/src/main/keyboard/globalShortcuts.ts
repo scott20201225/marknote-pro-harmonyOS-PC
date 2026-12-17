@@ -144,6 +144,7 @@ export const registerGlobalShortcuts = (): void => {
 
   const captureManager = getCaptureWindowManager()
   const clipboardModal = getClipboardModalWindow()
+  let lastClipboardShortcutAt = 0
 
   const tryRegister = (): void => {
     // 1. Screenshot shortcuts: 1 (Ctrl+Shift+1 / Cmd+Shift+1 / F1)
@@ -181,7 +182,16 @@ export const registerGlobalShortcuts = (): void => {
               log.info(`[GlobalShortcut] MarkShotHis is currently active. MarkNotePro yields shortcut 2 (${shortcut}).`)
               return
             }
+            const now = Date.now()
+            if (now - lastClipboardShortcutAt < 300) {
+              return
+            }
+            lastClipboardShortcutAt = now
             log.info(`[GlobalShortcut] 🔥 MarkNotePro triggered clipboard modal via: ${shortcut} (isOsx=${isOsx})`)
+            if (captureManager.isCapturing) {
+              log.info('[GlobalShortcut] Closing active capture before toggling clipboard modal')
+              captureManager.close()
+            }
             if (isOsx && !isMacTestingWindowsClipboard()) {
               getMacNativeHelper().toggleClipboard()
             } else {
