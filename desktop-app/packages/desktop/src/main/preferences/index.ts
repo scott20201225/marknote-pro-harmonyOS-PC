@@ -99,9 +99,7 @@ class Preference extends TypedEmitter<PreferenceEvents> {
     }
 
     // I don't know why `this.store.size` is 3 when first load, so I just check file existed.
-    if (!isOsx) {
-      defaultSettings.frostedGlass = false
-    }
+    defaultSettings.frostedGlass = false
 
     if (!this.hasPreferencesFile) {
       this.store.set(defaultSettings)
@@ -148,18 +146,14 @@ class Preference extends TypedEmitter<PreferenceEvents> {
       const userSettingKeys = Object.keys(userSetting)
       const defaultSettingKeys = Object.keys(defaultSettings)
 
-      if (!isOsx && userSetting.frostedGlass !== false) {
+      if (userSetting.frostedGlass !== false) {
         userSetting.frostedGlass = false
         normalizedExistingValues = true
       }
 
-      // Migrate legacy per-editor frosted setting to the unified global frostedGlass key.
-      if (
-        typeof userSetting.editorFrostedGlass === 'boolean' &&
-        !Object.hasOwn(userSetting, 'frostedGlass')
-      ) {
-        userSetting.frostedGlass = userSetting.editorFrostedGlass
-        normalizedExistingValues = true
+      if (Object.hasOwn(userSetting, 'editorFrostedGlass')) {
+        delete userSetting.editorFrostedGlass
+        this.store.delete('editorFrostedGlass')
       }
 
       // Heading numbering is now per-document state. Remove the legacy global
@@ -210,9 +204,7 @@ class Preference extends TypedEmitter<PreferenceEvents> {
     if (isWindows) {
       preferences.titleBarStyle = 'native'
     }
-    if (!isOsx) {
-      preferences.frostedGlass = false
-    }
+    preferences.frostedGlass = false
     return preferences
   }
 
@@ -220,7 +212,7 @@ class Preference extends TypedEmitter<PreferenceEvents> {
     if (key === 'editorFrostedGlass') {
       key = 'frostedGlass'
     }
-    if (key === 'frostedGlass' && !isOsx) {
+    if (key === 'frostedGlass') {
       value = false
     }
     if (key === 'language') {

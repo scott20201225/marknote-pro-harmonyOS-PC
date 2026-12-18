@@ -365,7 +365,7 @@ const projectStore = useProjectStore()
 const { t } = useI18n()
 
 const isOsx = isOsxPlatform
-const showFrostedGlassControl = isOsxPlatform
+const showFrostedGlassControl = false
 const windowIconMinimize = minimizePath
 const windowIconRestore = restorePath
 const windowIconMaximize = maximizePath
