@@ -162,7 +162,7 @@ const readGitHubDesktopThemePayload = (): GitHubDesktopThemePayload => {
   return {
     theme: theme.value,
     isDark: document.body.classList.contains('dark'),
-    frostedGlass: frostedGlass.value !== false,
+    frostedGlass: frostedGlass.value === true,
     colors
   }
 }
