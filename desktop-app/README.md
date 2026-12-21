@@ -1,6 +1,9 @@
 <p align="center"><img src="docs/assets/logo-small.png" alt="MarkNotePro" width="100" height="100"></p>
 
-<h1 align="center">MarkNotePro</h1>
+<h1 align="center">MarkNotePro (Archived · Final Release v1.4.5)</h1>
+
+> [!IMPORTANT]
+> **Project Archived / 归档迁移通知**: **MarkNotePro v1.4.5 is the final release**, and development has been unified into **[MarkTextPro for HarmonyOS PC](https://github.com/scott20201225/marktext-pro-harmonyOS-PC)** ([Desktop MarkTextPro](https://github.com/scott20201225/marktext-pro)). Simply open your existing folder there with zero conversion.
 
 <div align="center">
   <strong>Local-First Markdown Note-Taking App &amp; Structured Knowledge Workbench</strong><br>
@@ -80,7 +83,7 @@ Its sibling **[MarkTextPro](https://github.com/scott20201225/marktext-pro)** is 
   </tr>
 </table>
 
-| Dimension | MarkNotePro (This Repo) | [MarkTextPro](https://github.com/scott20201225/marktext-pro) (Sibling Project) |
+| Dimension | MarkNotePro (Archived at v1.4.5) | **[MarkTextPro](https://github.com/scott20201225/marktext-pro-harmonyOS-PC) (Recommended · Active)** |
 | --- | --- | --- |
 | **Core Positioning** | **Markdown Note-Taking &amp; Knowledge Workbench** (structured PKM) | **Open-Filesystem Markdown Editor &amp; Workbench** (folders &amp; repos) |
 | **Organization** | Structured Workspace / Section Groups / Sections / Markdown Notes (Tree &amp; List views) | Real disk folder trees plus standalone external Markdown &amp; workbench files |
