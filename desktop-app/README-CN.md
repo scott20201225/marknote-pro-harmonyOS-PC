@@ -1,9 +1,6 @@
 <p align="center"><img src="docs/assets/logo-small.png" alt="MarkNotePro" width="100" height="100"></p>
 
-<h1 align="center">MarkNotePro（已归档 · 最终版本 v1.4.5）</h1>
-
-> [!IMPORTANT]
-> **项目归档与迁移通知**：**MarkNotePro `v1.4.5` 为最后一个发布版本**，后续维护与新特性已统一合并至 **[MarkTextPro 鸿蒙 PC 版](https://github.com/scott20201225/marktext-pro-harmonyOS-PC)**（桌面端 **[MarkTextPro](https://github.com/scott20201225/marktext-pro)**），直接打开原工作区目录即可无缝迁移。
+<h1 align="center">MarkNotePro</h1>
 
 <div align="center">
   <strong>本地优先 Markdown 笔记与结构化知识工作台</strong><br>
@@ -83,7 +80,7 @@
   </tr>
 </table>
 
-| 维度 | MarkNotePro（已于 v1.4.5 归档） | **[MarkTextPro](https://github.com/scott20201225/marktext-pro-harmonyOS-PC)（推荐 · 持续维护）** |
+| 维度 | MarkNotePro（本仓库） | [MarkTextPro](https://github.com/scott20201225/marktext-pro)（姊妹项目） |
 | --- | --- | --- |
 | **核心定位** | **Markdown 笔记与结构化知识工作台**（体系化知识沉淀） | **开放目录 Markdown 编辑器与工作台**（真实目录与独立文件） |
 | **组织模型** | 笔记工作区、分区组（支持子组）、分区与 Markdown 笔记（Tree / List 双视图） | 开放文件系统真实目录树，支持直开工作区外独立 Markdown 与工作台文件 |
