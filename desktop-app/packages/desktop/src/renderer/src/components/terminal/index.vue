@@ -253,17 +253,24 @@ function getCurrentProbeMode(): HardwareProbeMode {
   return currentSession.value?.config.isBastion ? 'bastion' : 'default'
 }
 watch(
-  [currentSessionId, () => currentSession.value?.status, isCurrentStatsOpen, () => props.file?.isTerminal === true],
-  ([id, status, open, isTerminal]) => {
+  [
+    currentSessionId,
+    () => currentSession.value?.status,
+    isCurrentStatsOpen,
+    isCurrentSftpOpen,
+    () => props.file?.isTerminal === true
+  ],
+  ([id, status, statsOpen, sftpOpen, isTerminal]) => {
+    const shouldTrackHost = statsOpen || sftpOpen
     if (
       monitoredStatsSessionId &&
-      (monitoredStatsSessionId !== id || !open || status !== 'connected' || !isTerminal)
+      (monitoredStatsSessionId !== id || !shouldTrackHost || status !== 'connected' || !isTerminal)
     ) {
       const previousId = monitoredStatsSessionId
       monitoredStatsSessionId = ''
       void terminalStore.setStatsActive(previousId, false)
     }
-    if (!id || !open || status !== 'connected' || !isTerminal) return
+    if (!id || !shouldTrackHost || status !== 'connected' || !isTerminal) return
     if (currentSession.value?.config.type !== 'ssh') return
     if (monitoredStatsSessionId !== id) {
       monitoredStatsSessionId = id
@@ -388,6 +395,8 @@ onBeforeUnmount(() => {
 }
 
 .terminal-control-header {
+  /* `.terminal-main-workspace` paints a 40px surround-colored box-shadow.
+     Keep the header above that shadow so its controls stay visible. */
   position: relative;
   z-index: 2;
   display: flex;

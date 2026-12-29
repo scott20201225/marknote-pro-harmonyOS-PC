@@ -1,6 +1,5 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { isOhos } from '@/util'
 import type {
   ITerminalConnectionConfig,
   ITerminalSessionInfo,
@@ -9,19 +8,6 @@ import type {
   HardwareProbeMode,
   ISftpTransferProgress
 } from '@shared/types/terminal'
-
-const DEFAULT_TERMINAL_FONT_FAMILY = isOhos
-  ? '"DejaVu Sans Mono", "HarmonyOS Sans SC", monospace'
-  : 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", "Courier New", monospace'
-
-const normalizeTerminalFontFamily = (raw: string | null | undefined): string => {
-  const value = (raw || '').trim()
-  if (!value) return DEFAULT_TERMINAL_FONT_FAMILY
-  if (isOhos && !value.includes('DejaVu Sans Mono')) {
-    return `"DejaVu Sans Mono", ${value}`
-  }
-  return value
-}
 
 export interface ITwoFactorPrompt {
   sessionId: string
@@ -41,7 +27,7 @@ export const useTerminalStore = defineStore('terminal', () => {
   const is2faDialogOpen = ref(false)
 
   // Settings
-  const fontFamily = ref(normalizeTerminalFontFamily(localStorage.getItem('mt::term:fontFamily')))
+  const fontFamily = ref(localStorage.getItem('mt::term:fontFamily') || 'Menlo, Monaco, Consolas, "Courier New", monospace')
   const fontSize = ref(Number(localStorage.getItem('mt::term:fontSize')) || 13)
   const cursorBlink = ref(localStorage.getItem('mt::term:cursorBlink') !== 'false')
   const scrollback = ref(Number(localStorage.getItem('mt::term:scrollback')) || 5000)
@@ -131,6 +117,9 @@ export const useTerminalStore = defineStore('terminal', () => {
       'mt::terminal:stats-status',
       (_event, { sessionId, status }: { sessionId: string; status: HardwareStatsStatus }) => {
         sessionStatsStatus.value[sessionId] = status
+        if (status === 'bastion' || status === 'collecting' || status === 'error' || status === 'unsupported' || status === 'waiting') {
+          delete sessionStats.value[sessionId]
+        }
       }
     )
 
@@ -148,23 +137,6 @@ export const useTerminalStore = defineStore('terminal', () => {
       } else {
         sftpTransfers.value.push(progress)
       }
-    })
-
-    window.electron.ipcRenderer.on(
-      'mt::terminal:preference-sync',
-      (_event, payload: { key: 'fontFamily' | 'fontSize' | 'cursorBlink' | 'scrollback' | 'theme'; val: unknown }) => {
-        if (payload?.key) {
-          applyPreferenceLocally(payload.key, payload.val)
-        }
-      }
-    )
-
-    window.addEventListener('storage', (ev) => {
-      if (ev.key === 'mt::term:fontFamily' && ev.newValue !== null) applyPreferenceLocally('fontFamily', ev.newValue)
-      else if (ev.key === 'mt::term:fontSize' && ev.newValue !== null) applyPreferenceLocally('fontSize', ev.newValue)
-      else if (ev.key === 'mt::term:cursorBlink' && ev.newValue !== null) applyPreferenceLocally('cursorBlink', ev.newValue === 'true')
-      else if (ev.key === 'mt::term:scrollback' && ev.newValue !== null) applyPreferenceLocally('scrollback', ev.newValue)
-      else if (ev.key === 'mt::term:theme' && ev.newValue !== null) applyPreferenceLocally('theme', ev.newValue)
     })
   }
 
@@ -312,11 +284,10 @@ export const useTerminalStore = defineStore('terminal', () => {
     pending2fa.value = null
   }
 
-  function applyPreferenceLocally(key: 'fontFamily' | 'fontSize' | 'cursorBlink' | 'scrollback' | 'theme', val: any): void {
+  function setPreference(key: 'fontFamily' | 'fontSize' | 'cursorBlink' | 'scrollback' | 'theme', val: any): void {
     if (key === 'fontFamily') {
-      const normalized = normalizeTerminalFontFamily(val)
-      fontFamily.value = normalized
-      localStorage.setItem('mt::term:fontFamily', normalized)
+      fontFamily.value = val
+      localStorage.setItem('mt::term:fontFamily', val)
     } else if (key === 'fontSize') {
       fontSize.value = Number(val)
       localStorage.setItem('mt::term:fontSize', String(val))
@@ -330,11 +301,6 @@ export const useTerminalStore = defineStore('terminal', () => {
       selectedThemeName.value = val
       localStorage.setItem('mt::term:theme', val)
     }
-  }
-
-  function setPreference(key: 'fontFamily' | 'fontSize' | 'cursorBlink' | 'scrollback' | 'theme', val: any): void {
-    applyPreferenceLocally(key, val)
-    window.electron?.ipcRenderer?.send('mt::terminal:preference-changed', { key, val })
   }
 
   const activeSession = computed(() => {
