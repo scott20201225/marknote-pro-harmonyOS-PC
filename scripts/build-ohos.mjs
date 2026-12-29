@@ -28,6 +28,15 @@ const run = (cmd, cwd = repoRoot) => {
 // 1. Minify locale JSON files into static/locales/*.min.json
 run('pnpm minify-locales', desktopAppRoot)
 
+// 1.5. Ensure ssh2 chacha20 BoringSSL fallback patch is applied (e.g. after --ignore-scripts)
+const chacha20Path = path.join(desktopPkgDir, 'node_modules', 'ssh2', 'lib', 'protocol', 'chacha20.js')
+if (!fs.existsSync(chacha20Path)) {
+  run('pnpm exec patch-package', desktopPkgDir)
+  if (!fs.existsSync(chacha20Path)) {
+    throw new Error(`Missing ssh2 chacha20 patch output after patch-package: ${chacha20Path}`)
+  }
+}
+
 // 2. Build HarmonyOS Electron bundles (main + preload + renderer)
 run('pnpm --filter marknotepro exec electron-vite build --config electron.vite.ohos.config.ts', desktopAppRoot)
 
