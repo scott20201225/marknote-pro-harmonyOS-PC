@@ -154,6 +154,20 @@ export class TerminalManager {
       if (s) s.resize(cols, rows)
     })
 
+    ipcMain.on(
+      'mt::terminal:preference-changed',
+      (
+        event,
+        payload: { key: 'fontFamily' | 'fontSize' | 'cursorBlink' | 'scrollback' | 'theme'; val: unknown }
+      ) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed() && win.webContents.id !== event.sender.id) {
+            win.webContents.send('mt::terminal:preference-sync', payload)
+          }
+        }
+      }
+    )
+
     // 3. Disconnect
     ipcMain.handle('mt::terminal:disconnect', async (_event, sessionId: string) => {
       const s = this.sessions.get(sessionId)
