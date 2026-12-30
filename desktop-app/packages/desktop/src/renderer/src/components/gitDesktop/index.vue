@@ -1,6 +1,14 @@
 <template>
-  <div class="github-desktop-shell" :class="{ 'is-osx': isOsx, 'is-ohos': isOhos, 'editor-opaque': !frostedGlass }">
-    <div v-if="isOsx || isOhos" class="github-desktop-title-drag-region">
+  <div
+    class="github-desktop-shell"
+    :class="{
+      'is-osx': isOsx,
+      'is-ohos': isOhos,
+      'editor-opaque': !frostedGlass,
+      'is-embedded-drawer': embeddedDrawer
+    }"
+  >
+    <div v-if="(isOsx || isOhos) && !embeddedDrawer" class="github-desktop-title-drag-region">
       <div v-if="isOhos" class="github-desktop-window-controls title-no-drag">
         <div class="frameless-titlebar-button frameless-titlebar-minimize" @click.stop="minimizeWin">
           <div>
@@ -19,6 +27,11 @@
         </div>
       </div>
     </div>
+    <div
+      v-if="embeddedDrawer"
+      class="github-desktop-drawer-resize-handle"
+      @mousedown.prevent="startDrawerResize"
+    />
     <div ref="surfaceRef" class="github-desktop-surface">
       <OhosEmbeddedFrame v-if="isOhos" kind="github-desktop" />
     </div>
@@ -32,15 +45,27 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { usePreferencesStore } from '@/store/preferences'
 import { useProjectStore } from '@/store/project'
+import { useLayoutStore } from '@/store/layout'
+import { useHostOverlayStore } from '@/store/overlay'
 import bus from '@/bus'
 import { isOsx } from '@/util'
 import { closePath as windowIconClose, minimizePath as windowIconMinimize, restorePath as windowIconRestore, maximizePath as windowIconMaximize } from '@/assets/window-controls.js'
 import OhosEmbeddedFrame from '@/components/OhosEmbeddedFrame.vue'
+import {
+  buildGitHubDesktopLocalePayload,
+  buildGitHubDesktopThemePayload
+} from '@/util/githubDesktopTheme'
 import type {
   GitHubDesktopLocalePayload,
   GitHubDesktopShowOptions,
   GitHubDesktopThemePayload
 } from '@shared/types/ipc'
+
+const props = withDefaults(defineProps<{
+  embeddedDrawer?: boolean
+}>(), {
+  embeddedDrawer: false
+})
 
 const { t } = useI18n()
 const isOhos = (() => {
@@ -57,38 +82,13 @@ const closeWin = () => window.electron.windowControl.close()
 const surfaceRef = ref<HTMLDivElement | null>(null)
 const preferencesStore = usePreferencesStore()
 const projectStore = useProjectStore()
+const layoutStore = useLayoutStore()
+const hostOverlayStore = useHostOverlayStore()
 const { language, theme, zoom, frostedGlass } = storeToRefs(preferencesStore)
 let boundsSyncAnimationFrame = 0
 let surfaceResizeObserver: ResizeObserver | null = null
-
-const GITHUB_DESKTOP_THEME_VARIABLES = [
-  'themeColor',
-  'themeColor10',
-  'themeColor20',
-  'themeColor30',
-  'themeColor40',
-  'themeColor50',
-  'selectionColor',
-  'editorColor',
-  'editorColor80',
-  'editorColor60',
-  'editorColor50',
-  'editorColor40',
-  'editorColor30',
-  'editorColor10',
-  'editorBgColor',
-  'sideBarBgColor',
-  'sideBarItemHoverBgColor',
-  'itemBgColor',
-  'floatBgColor',
-  'floatHoverColor',
-  'floatBorderColor',
-  'inputBgColor',
-  'tableBorderColor',
-  'iconColor',
-  'deleteColor',
-  'buttonPrimaryFontColor'
-] as const
+let isUnmounted = false
+let activeDrawerResizeCleanup: (() => void) | null = null
 
 const getCurrentWindowZoomFactor = (): number => {
   const currentZoom = window.electron.webFrame.getZoomFactor()
@@ -104,18 +104,20 @@ const getBounds = () => {
   const rect = surfaceRef.value?.getBoundingClientRect()
   if (!rect) return null
   const zoomFactor = getCurrentWindowZoomFactor()
+  const inset = props.embeddedDrawer ? 1 : 0
   return {
-    x: rect.left * zoomFactor,
-    y: rect.top * zoomFactor,
-    width: rect.width * zoomFactor,
-    height: rect.height * zoomFactor
+    x: (rect.left + inset) * zoomFactor,
+    y: (rect.top + inset) * zoomFactor,
+    width: Math.max(1, rect.width - inset * 2) * zoomFactor,
+    height: Math.max(1, rect.height - inset * 2) * zoomFactor
   }
 }
 
-const syncBounds = (): void => {
+const syncBounds = (options?: { borderRadius?: number; bringToFront?: boolean }): void => {
+  if (isUnmounted) return
   const bounds = getBounds()
   if (!bounds) return
-  window.electron.ipcRenderer.send('mt::github-desktop::set-bounds', bounds)
+  window.electron.ipcRenderer.send('mt::github-desktop::set-bounds', bounds, options)
 }
 
 const syncBoundsDuringZoom = (duration = 220): void => {
@@ -125,6 +127,10 @@ const syncBoundsDuringZoom = (duration = 220): void => {
 
   const startedAt = window.performance.now()
   const step = (): void => {
+    if (isUnmounted) {
+      boundsSyncAnimationFrame = 0
+      return
+    }
     syncBounds()
     if (window.performance.now() - startedAt < duration) {
       boundsSyncAnimationFrame = window.requestAnimationFrame(step)
@@ -136,12 +142,23 @@ const syncBoundsDuringZoom = (duration = 220): void => {
   boundsSyncAnimationFrame = window.requestAnimationFrame(step)
 }
 
-const showGitHubDesktop = async(): Promise<void> => {
+const showGitHubDesktop = async(
+  overrideBounds?: { x: number; y: number; width: number; height: number },
+  overrideBorderRadius?: number
+): Promise<void> => {
   await nextTick()
-  const bounds = getBounds()
+  if (
+    isUnmounted ||
+    hostOverlayStore.hasOverlay ||
+    hostOverlayStore.domSuppressedSurfaces.has('githubDesktop')
+  ) {
+    return
+  }
+  const bounds = overrideBounds ?? getBounds()
   if (!bounds) return
   const options: GitHubDesktopShowOptions = {
     bounds,
+    borderRadius: overrideBorderRadius,
     zoomFactor: getPreferredWindowZoomFactor(),
     themePayload: readGitHubDesktopThemePayload(),
     localePayload: readGitHubDesktopLocalePayload()
@@ -149,23 +166,12 @@ const showGitHubDesktop = async(): Promise<void> => {
   await window.electron.ipcRenderer.invoke('mt::github-desktop::show', options)
 }
 
-const readGitHubDesktopThemePayload = (): GitHubDesktopThemePayload => {
-  const style = window.getComputedStyle(document.documentElement)
-  const colors: Record<string, string> = {}
-  for (const name of GITHUB_DESKTOP_THEME_VARIABLES) {
-    const value = style.getPropertyValue(`--${name}`).trim()
-    if (value) {
-      colors[name] = value
-    }
-  }
-
-  return {
+const readGitHubDesktopThemePayload = (): GitHubDesktopThemePayload =>
+  buildGitHubDesktopThemePayload({
     theme: theme.value,
-    isDark: document.body.classList.contains('dark'),
     frostedGlass: frostedGlass.value === true,
-    colors
-  }
-}
+    embeddedDrawer: props.embeddedDrawer
+  })
 
 const syncGitHubDesktopTheme = async(): Promise<void> => {
   await nextTick()
@@ -174,9 +180,8 @@ const syncGitHubDesktopTheme = async(): Promise<void> => {
   })
 }
 
-const readGitHubDesktopLocalePayload = (locale = language.value): GitHubDesktopLocalePayload => ({
-  language: locale
-})
+const readGitHubDesktopLocalePayload = (locale = language.value): GitHubDesktopLocalePayload =>
+  buildGitHubDesktopLocalePayload(locale)
 
 const syncGitHubDesktopLocale = async(locale = language.value): Promise<void> => {
   await nextTick()
@@ -184,7 +189,45 @@ const syncGitHubDesktopLocale = async(locale = language.value): Promise<void> =>
 }
 
 const switchToNote = (): void => {
+  if (props.embeddedDrawer) {
+    layoutStore.TOGGLE_GIT_DRAWER(false)
+    return
+  }
   window.dispatchEvent(new CustomEvent('marknotepro:switch-workbench', { detail: 'note' }))
+}
+
+const syncWorkspaceRepoIfAvailable = (): void => {
+  const workspacePath = projectStore.projectTree?.pathname
+  if (workspacePath) {
+    window.electron.ipcRenderer.send('mt::github-desktop::select-repository-by-path', workspacePath)
+  }
+}
+
+const startDrawerResize = (event: MouseEvent): void => {
+  if (!props.embeddedDrawer) return
+  activeDrawerResizeCleanup?.()
+  const startY = event.clientY
+  const startHeight = layoutStore.gitDrawerHeight
+
+  const onMove = (moveEvent: MouseEvent): void => {
+    const delta = startY - moveEvent.clientY
+    layoutStore.SET_GIT_DRAWER_HEIGHT(startHeight + delta, false)
+  }
+
+  const finishResize = (): void => {
+    document.removeEventListener('mousemove', onMove)
+    document.removeEventListener('mouseup', finishResize)
+    window.removeEventListener('blur', finishResize)
+    if (activeDrawerResizeCleanup === finishResize) {
+      activeDrawerResizeCleanup = null
+    }
+    layoutStore.SET_GIT_DRAWER_HEIGHT(layoutStore.gitDrawerHeight, true)
+  }
+
+  activeDrawerResizeCleanup = finishResize
+  document.addEventListener('mousemove', onMove)
+  document.addEventListener('mouseup', finishResize)
+  window.addEventListener('blur', finishResize)
 }
 
 const commitWorkspaceSwitch = async(
@@ -258,25 +301,39 @@ const applyWorkspacePathSilently = async(_event: unknown, workspacePath: string)
   await setWorkspacePath(workspacePath, { switchToNote: false, showMessage: false })
 }
 
-const resumeAfterHostOverlay = (): void => {
+const resumeAfterHostOverlay = (event?: Event): void => {
+  const surfaces = (event as CustomEvent<{ surfaces?: string[] }> | undefined)?.detail?.surfaces
+  if (Array.isArray(surfaces) && !surfaces.includes('githubDesktop')) return
   void showGitHubDesktop().then(() => {
+    if (isUnmounted) return
     if (surfaceRef.value) surfaceRef.value.style.backgroundImage = ''
   })
 }
 
+const handleWindowResize = (): void => {
+  syncBounds()
+}
+
+const ipcCleanups: Array<() => void> = []
+
 onMounted(() => {
-  showGitHubDesktop()
-    .then(async() => {
-      await syncGitHubDesktopTheme()
-      await syncGitHubDesktopLocale(language.value)
-    })
-    .catch(() => {})
-  window.electron.ipcRenderer.on('mt::github-desktop::switch-to-note', switchToNote)
-  window.electron.ipcRenderer.on('mt::github-desktop::workspace-selected', applyWorkspacePath)
-  window.electron.ipcRenderer.on('mt::github-desktop::workspace-selected-silent', applyWorkspacePathSilently)
-  window.electron.ipcRenderer.on('mt::window-maximize', () => { isMaximized.value = true })
-  window.electron.ipcRenderer.on('mt::window-unmaximize', () => { isMaximized.value = false })
-  window.addEventListener('resize', syncBounds)
+  showGitHubDesktop().then(() => {
+    if (isUnmounted) return
+    void syncGitHubDesktopTheme()
+    void syncGitHubDesktopLocale(language.value)
+    syncWorkspaceRepoIfAvailable()
+  })
+  ipcCleanups.push(
+    window.electron.ipcRenderer.on('mt::github-desktop::switch-to-note', switchToNote),
+    window.electron.ipcRenderer.on('mt::github-desktop::workspace-selected', applyWorkspacePath),
+    window.electron.ipcRenderer.on(
+      'mt::github-desktop::workspace-selected-silent',
+      applyWorkspacePathSilently
+    ),
+    window.electron.ipcRenderer.on('mt::window-maximize', () => { isMaximized.value = true }),
+    window.electron.ipcRenderer.on('mt::window-unmaximize', () => { isMaximized.value = false })
+  )
+  window.addEventListener('resize', handleWindowResize)
   if (typeof ResizeObserver !== 'undefined' && surfaceRef.value) {
     surfaceResizeObserver = new ResizeObserver(() => {
       syncBounds()
@@ -286,6 +343,10 @@ onMounted(() => {
   window.addEventListener('marknotepro:resume-native-editor', resumeAfterHostOverlay)
   window.addEventListener('marktextpro:resume-native-editor', resumeAfterHostOverlay)
   bus.on('language-changed', handleLanguageChanged)
+})
+
+watch(() => projectStore.projectTree?.pathname, () => {
+  syncWorkspaceRepoIfAvailable()
 })
 
 watch([theme, frostedGlass], () => {
@@ -311,6 +372,8 @@ const handleLanguageChanged = (locale?: unknown): void => {
 }
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  activeDrawerResizeCleanup?.()
   if (surfaceResizeObserver) {
     surfaceResizeObserver.disconnect()
     surfaceResizeObserver = null
@@ -320,13 +383,13 @@ onBeforeUnmount(() => {
     window.cancelAnimationFrame(boundsSyncAnimationFrame)
     boundsSyncAnimationFrame = 0
   }
-  window.removeEventListener('resize', syncBounds)
+  window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('marknotepro:resume-native-editor', resumeAfterHostOverlay)
   window.removeEventListener('marktextpro:resume-native-editor', resumeAfterHostOverlay)
   bus.off('language-changed', handleLanguageChanged)
-  window.electron.ipcRenderer.removeAllListeners('mt::github-desktop::switch-to-note')
-  window.electron.ipcRenderer.removeAllListeners('mt::github-desktop::workspace-selected')
-  window.electron.ipcRenderer.removeAllListeners('mt::github-desktop::workspace-selected-silent')
+  while (ipcCleanups.length > 0) {
+    ipcCleanups.pop()?.()
+  }
   window.electron.ipcRenderer.send('mt::github-desktop::hide')
 })
 </script>
@@ -341,6 +404,28 @@ onBeforeUnmount(() => {
   background: transparent;
   --editor-surround-bg: color-mix(in srgb, var(--sideBarBgColor) 74%, transparent);
   --editor-card-bg: color-mix(in srgb, var(--editorBgColor) 78%, transparent);
+}
+
+.github-desktop-shell.is-embedded-drawer {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  flex-shrink: 0;
+  background: transparent;
+}
+
+.github-desktop-drawer-resize-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 5;
+}
+
+.github-desktop-drawer-resize-handle:hover {
+  background: color-mix(in srgb, var(--themeColor) 40%, transparent);
 }
 
 .github-desktop-shell.editor-opaque {
@@ -409,9 +494,22 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-.github-desktop-shell.is-osx .github-desktop-surface,
-.github-desktop-shell.is-ohos .github-desktop-surface {
+.github-desktop-shell.is-osx:not(.is-embedded-drawer) .github-desktop-surface,
+.github-desktop-shell.is-ohos:not(.is-embedded-drawer) .github-desktop-surface {
   top: var(--titleBarHeight);
+}
+
+.github-desktop-shell.is-embedded-drawer .github-desktop-surface {
+  top: 8px;
+  left: 4px;
+  right: 8px;
+  bottom: 0;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--editorColor) 8%, transparent);
+  box-shadow: 0 0 0 40px var(--editor-surround-bg);
+  overflow: hidden;
+  background: var(--editor-card-bg);
 }
 
 .github-desktop-title-drag-region {

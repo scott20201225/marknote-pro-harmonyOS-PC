@@ -63,12 +63,14 @@ import {
 } from '../windows/utils'
 import { updateCachedGitRepositories } from '../workspaceMigration'
 import type { GitRepositoryCacheEntry } from '../../shared/types/workspaceMigration'
+import { getTopNoticeOverlay, type TopNoticeType } from '../windows/topNoticeOverlay'
 
 const pendingSelectRepoPathByWindow = new Map<number, string>()
 
 interface GitHubDesktopViewEntry {
   view: WebContentsView
   loaded: boolean
+  loadPromise?: Promise<void> | null
   currentRepositoryPath: string | null
   currentThemePayload: GitHubDesktopThemePayload | null
   currentLocalePayload: GitHubDesktopLocalePayload | null
@@ -81,7 +83,28 @@ interface WorkspacePathRenamePayload {
 }
 
 const views = new Map<number, GitHubDesktopViewEntry>()
+const replayTimersByWindow = new Map<number, ReturnType<typeof setTimeout>[]>()
+const viewActivatedTimersByWindow = new Map<number, ReturnType<typeof setTimeout>>()
+const desiredVisibleByWindow = new Map<number, boolean>()
+const showSeqByWindow = new Map<number, number>()
 const pendingWorkspacePathRenames = new Map<number, WorkspacePathRenamePayload[]>()
+
+const clearReplayTimers = (winId: number): void => {
+  const timers = replayTimersByWindow.get(winId)
+  if (!timers) return
+  for (const timer of timers) {
+    clearTimeout(timer)
+  }
+  replayTimersByWindow.delete(winId)
+}
+
+const clearViewActivatedTimer = (winId: number): void => {
+  const timer = viewActivatedTimersByWindow.get(winId)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    viewActivatedTimersByWindow.delete(winId)
+  }
+}
 const pendingURLActions: URLActionType[] = []
 let protocolsRegistered = false
 let protocolHandlersRegistered = false
@@ -662,6 +685,11 @@ const applyGitHubDesktopZoom = (
     return
   }
 
+  const currentZoom = entry.view.webContents.getZoomFactor()
+  if (Math.abs(currentZoom - zoomFactor) < 0.001 && entry.currentZoomFactor === zoomFactor) {
+    return
+  }
+
   entry.currentZoomFactor = zoomFactor
   entry.view.webContents.setZoomFactor(zoomFactor)
   entry.view.webContents.send('zoom-factor-changed', zoomFactor)
@@ -686,9 +714,22 @@ const replayGitHubDesktopState = (entry: GitHubDesktopViewEntry): void => {
     }
   }
 
+  const winId = Array.from(views.entries()).find(([, item]) => item === entry)?.[0]
+  if (winId !== undefined) {
+    clearReplayTimers(winId)
+  }
+
   sendState()
-  setTimeout(sendState, 100)
-  setTimeout(sendState, 400)
+  const t1 = setTimeout(sendState, 100)
+  const t2 = setTimeout(() => {
+    if (winId !== undefined) {
+      replayTimersByWindow.delete(winId)
+    }
+    sendState()
+  }, 400)
+  if (winId !== undefined) {
+    replayTimersByWindow.set(winId, [t1, t2])
+  }
 }
 
 const isChildPath = (parentPath: string, candidatePath: string): boolean => {
@@ -878,6 +919,10 @@ const getOrCreateView = (win: BrowserWindow): GitHubDesktopViewEntry => {
   views.set(win.id, entry)
 
   win.on('closed', () => {
+    clearReplayTimers(win.id)
+    clearViewActivatedTimer(win.id)
+    desiredVisibleByWindow.delete(win.id)
+    showSeqByWindow.delete(win.id)
     views.delete(win.id)
     pendingWorkspacePathRenames.delete(win.id)
   })
@@ -889,8 +934,17 @@ const showGitHubDesktop = async (
   win: BrowserWindow,
   rawOptions: GitHubDesktopShowOptions | Rectangle
 ): Promise<void> => {
+  clearViewActivatedTimer(win.id)
   const options = normalizeShowOptions(rawOptions)
   const entry = getOrCreateView(win)
+  const showSeq = (showSeqByWindow.get(win.id) ?? 0) + 1
+  showSeqByWindow.set(win.id, showSeq)
+  desiredVisibleByWindow.set(win.id, true)
+  const isStaleShow = (): boolean =>
+    win.isDestroyed() ||
+    entry.view.webContents.isDestroyed() ||
+    desiredVisibleByWindow.get(win.id) !== true ||
+    showSeqByWindow.get(win.id) !== showSeq
   if (options.themePayload) {
     entry.currentThemePayload = options.themePayload
   }
@@ -899,9 +953,27 @@ const showGitHubDesktop = async (
   }
   entry.currentZoomFactor = getShowZoomFactor(win, options)
 
-  if (isHarmonyOS()) {
-    attachOhosEmbeddedView(win, entry.view)
-  } else {
+  entry.view.setBounds(normalizeBounds(options.bounds))
+  try {
+    const targetRadius =
+      typeof options.borderRadius === 'number'
+        ? Math.max(0, Math.round(options.borderRadius))
+        : options.themePayload?.embeddedDrawer
+          ? 11
+          : 0
+    entry.view.setBorderRadius(targetRadius)
+  } catch {}
+  setWindowZoomFactor(win, entry.currentZoomFactor, {
+    animated: false,
+    notifyRenderer: false
+  })
+  applyGitHubDesktopZoom(entry)
+
+  const attachView = (): void => {
+    if (isHarmonyOS()) {
+      attachOhosEmbeddedView(win, entry.view)
+      return
+    }
     const children = win.contentView.children
     if (!children.includes(entry.view)) {
       win.contentView.addChildView(entry.view)
@@ -911,36 +983,59 @@ const showGitHubDesktop = async (
     }
   }
 
-  entry.view.setBounds(normalizeBounds(options.bounds))
-  setWindowZoomFactor(win, entry.currentZoomFactor, {
-    animated: false,
-    notifyRenderer: false
-  })
-  applyGitHubDesktopZoom(entry)
-
   if (!entry.loaded) {
-    entry.loaded = true
-    await entry.view.webContents.loadFile(getGitHubDesktopIndexPath())
+    attachView()
+    if (!entry.loadPromise) {
+      entry.loadPromise = entry.view.webContents
+        .loadFile(getGitHubDesktopIndexPath())
+        .then(() => {
+          entry.loaded = true
+        })
+        .finally(() => {
+          entry.loadPromise = null
+        })
+    }
+    await entry.loadPromise
+    if (isStaleShow()) {
+      if (!win.isDestroyed() && desiredVisibleByWindow.get(win.id) !== true) {
+        hideGitHubDesktop(win)
+      }
+      return
+    }
     applyGitHubDesktopZoom(entry)
     await installGitHubDesktopZoomBridge(entry)
+    if (isStaleShow()) {
+      if (!win.isDestroyed() && desiredVisibleByWindow.get(win.id) !== true) {
+        hideGitHubDesktop(win)
+      }
+      return
+    }
+    attachView()
     flushURLActions(entry)
     replayGitHubDesktopState(entry)
     flushWorkspacePathRenames(win, entry)
   } else {
     replayGitHubDesktopState(entry)
+    attachView()
   }
 
-  if (!entry.view.webContents.isDestroyed()) {
+  if (!isStaleShow()) {
     entry.view.webContents.send('marknotepro-view-activated')
-    setTimeout(() => {
-      if (!entry.view.webContents.isDestroyed()) {
+    const timer = setTimeout(() => {
+      viewActivatedTimersByWindow.delete(win.id)
+      if (!isStaleShow()) {
         entry.view.webContents.send('marknotepro-view-activated')
       }
     }, 120)
+    viewActivatedTimersByWindow.set(win.id, timer)
   }
 }
 
 const hideGitHubDesktop = (win: BrowserWindow): void => {
+  desiredVisibleByWindow.set(win.id, false)
+  showSeqByWindow.set(win.id, (showSeqByWindow.get(win.id) ?? 0) + 1)
+  clearReplayTimers(win.id)
+  clearViewActivatedTimer(win.id)
   const entry = views.get(win.id)
   if (!entry) return
   if (isHarmonyOS()) {
@@ -1167,12 +1262,32 @@ const registerGitHubDesktopViewHandlers = (): void => {
     return workspacePath
   })
 
-  ipcMain.on('mt::github-desktop::set-bounds', (event, bounds: Rectangle) => {
-    const win = getWindowFromSender(event)
-    if (!win) return
-    const entry = views.get(win.id)
-    entry?.view.setBounds(normalizeBounds(bounds))
-  })
+  ipcMain.on(
+    'mt::github-desktop::set-bounds',
+    (
+      event,
+      bounds: Rectangle,
+      options?: { borderRadius?: number; bringToFront?: boolean }
+    ) => {
+      const win = getWindowFromSender(event)
+      if (!win) return
+      const entry = views.get(win.id)
+      if (!entry) return
+      if (options?.bringToFront) {
+        const children = win.contentView.children
+        if (children.includes(entry.view) && children[children.length - 1] !== entry.view) {
+          win.contentView.removeChildView(entry.view)
+          win.contentView.addChildView(entry.view)
+        }
+      }
+      entry.view.setBounds(normalizeBounds(bounds))
+      if (typeof options?.borderRadius === 'number') {
+        try {
+          entry.view.setBorderRadius(Math.max(0, Math.round(options.borderRadius)))
+        } catch {}
+      }
+    }
+  )
 
   ipcMain.on('mt::github-desktop::workspace-path-renamed', (event, payload: WorkspacePathRenamePayload) => {
     const win = getWindowFromSender(event)
@@ -1186,6 +1301,9 @@ const registerGitHubDesktopViewHandlers = (): void => {
     const entry = views.get(win.id)
     if (!entry) return
     entry.currentThemePayload = payload
+    try {
+      entry.view.setBorderRadius(payload.embeddedDrawer ? 11 : 0)
+    } catch {}
     if (entry.loaded) {
       sendGitHubDesktopTheme(entry, payload)
     }
@@ -1213,6 +1331,11 @@ const registerGitHubDesktopViewHandlers = (): void => {
     win?.webContents.send('mt::github-desktop::switch-to-note')
   })
 
+  ipcMain.on('mt::github-desktop::toggle-panel-mode', (event) => {
+    const win = getWindowFromSender(event)
+    win?.webContents.send('mt::github-desktop::toggle-panel-mode')
+  })
+
   ipcMain.on('mt::github-desktop::workspace-selected-silent', (event, workspacePath: string) => {
     const win = getWindowFromSender(event)
     if (!win || !workspacePath) return
@@ -1221,11 +1344,19 @@ const registerGitHubDesktopViewHandlers = (): void => {
 
   ipcMain.on('mt::github-desktop::toast', (event, payload: { type?: string; message?: string }) => {
     const win = getWindowFromSender(event)
-    if (!win || !payload?.message) return
-    const entry = views.get(win.id)
-    if (entry && !entry.view.webContents.isDestroyed()) {
-      entry.view.webContents.send('marknotepro-toast', payload)
-    }
+    if (!payload?.message) return
+    const normalizedType: TopNoticeType =
+      payload.type === 'success' ||
+      payload.type === 'warning' ||
+      payload.type === 'error' ||
+      payload.type === 'info'
+        ? payload.type
+        : 'info'
+    getTopNoticeOverlay().showNotice({
+      ownerWindow: win,
+      type: normalizedType,
+      message: payload.message
+    })
   })
 }
 
